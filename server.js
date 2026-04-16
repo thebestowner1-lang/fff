@@ -7,8 +7,8 @@ app.use(express.json());
 
 // ─── Config ───────────────────────────────────────────────────────────────────
 const PORT = process.env.PORT || 3000;
-const CONTROL_API_URL = process.env.CONTROL_API_URL || ""; // External control API URL
-const CONTROL_POLL_MS = parseInt(process.env.CONTROL_POLL_MS || "5000"); // Poll every 5s
+const CONTROL_API_URL = process.env.CONTROL_API_URL || "https://fggfgfg.onrender.com/status";
+const CONTROL_POLL_MS = parseInt(process.env.CONTROL_POLL_MS || "1000"); // Poll every 1s
 const DATA_FILE = path.join(__dirname, "data.json");
 const LOG_FILE = path.join(__dirname, "visitors.json");
 
@@ -51,16 +51,27 @@ function logVisitor(req, route) {
   writeJSON(LOG_FILE, visitors);
 }
 
-// ─── Shutdown Middleware ───────────────────────────────────────────────────────
-function shutdownCheck(req, res, next) {
-  if (isShutdown) {
+// ─── Global Middleware ────────────────────────────────────────────────────────
+
+// Kill all caching so browsers never serve stale responses
+app.use((req, res, next) => {
+  res.set("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+  res.set("Pragma", "no-cache");
+  res.set("Expires", "0");
+  next();
+});
+
+// Global shutdown check — blocks everything except /health and /status
+app.use((req, res, next) => {
+  const allowed = ["/health", "/status"];
+  if (isShutdown && !allowed.includes(req.path)) {
     return res.status(503).json({
       status: "offline",
       message: "API is currently shut down by external control signal.",
     });
   }
   next();
-}
+});
 
 // ─── Routes ───────────────────────────────────────────────────────────────────
 
@@ -75,7 +86,7 @@ app.get("/health", (req, res) => {
 });
 
 // POST /data — receive egg/mutation/tier events
-app.post("/data", shutdownCheck, (req, res) => {
+app.post("/data", (req, res) => {
   logVisitor(req, "/data");
 
   const { name, value, mutation, tier, job_id, timestamp } = req.body;
@@ -110,7 +121,7 @@ app.post("/data", shutdownCheck, (req, res) => {
 });
 
 // GET /data — retrieve all stored entries
-app.get("/data", shutdownCheck, (req, res) => {
+app.get("/data", (req, res) => {
   logVisitor(req, "/data");
   const data = readJSON(DATA_FILE);
 
@@ -125,7 +136,7 @@ app.get("/data", shutdownCheck, (req, res) => {
 });
 
 // GET /data/:job_id — get a specific entry
-app.get("/data/:job_id", shutdownCheck, (req, res) => {
+app.get("/data/:job_id", (req, res) => {
   logVisitor(req, `/data/${req.params.job_id}`);
   const data = readJSON(DATA_FILE);
   const entry = data.find((d) => d.job_id === req.params.job_id);
@@ -134,7 +145,7 @@ app.get("/data/:job_id", shutdownCheck, (req, res) => {
 });
 
 // GET /visitors — see all logged IPs/visits
-app.get("/visitors", shutdownCheck, (req, res) => {
+app.get("/visitors", (req, res) => {
   logVisitor(req, "/visitors");
   const visitors = readJSON(LOG_FILE);
   res.json({ count: visitors.length, visitors });
@@ -157,10 +168,10 @@ async function pollControlAPI() {
 
   try {
     const res = await fetch(CONTROL_API_URL, { signal: AbortSignal.timeout(4000) });
-    const text = await res.text();
-    const body = text.trim().toLowerCase();
+    const json = await res.json();
 
-    if (body.includes("shut")) {
+    // Reads { "shutdown": true/false } from your control API's /status
+    if (json.shutdown === true) {
       if (!isShutdown) {
         isShutdown = true;
         console.log("[CONTROL] Shutdown signal received. API entering offline mode.");
